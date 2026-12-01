@@ -11,6 +11,9 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#define __EXTENSIONS__
+#include <errno.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/types.h>
@@ -26,9 +29,6 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    printf("[PARENT] Starting command: %s\n", argv[1]);
-    fflush(stdout);
-
     pid = fork();
     if (pid == -1) {
         perror("fork");
@@ -38,14 +38,19 @@ int main(int argc, char **argv)
     if (pid == 0) {
         /* argv[1] is the command name, &argv[1] is its NULL-terminated argv. */
         execvp(argv[1], &argv[1]);
+        fprintf(stderr, "%s: ", argv[1]);
         perror("execvp");
         _exit(127);   /* 127 traditionally means "command not found". */
     }
 
-    if (waitpid(pid, &status, 0) == -1) {
-        perror("waitpid");
-        return EXIT_FAILURE;
-    }
+    do {
+        if (waitpid(pid, &status, 0) != -1)
+            break;
+        if (errno != EINTR) {
+            perror("waitpid");
+            return EXIT_FAILURE;
+        }
+    } while (1);
 
     if (WIFEXITED(status)) {
         printf("[PARENT] Command exited normally with code: %d\n",
