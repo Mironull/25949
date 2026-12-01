@@ -13,6 +13,18 @@ make test
 Makefile собирает `run_command`, `crash_program` и `exit_code`. На Solaris
 используется `make CC=/usr/bin/cc CFLAGS=-O2`.
 
+Исполняемые файлы не хранятся в Git. После получения исходников на Solaris
+удали старые бинарники и собери их локальным компилятором:
+
+```sh
+rm -f run_command crash_program exit_code
+make CC=/usr/bin/cc CFLAGS=-O2
+```
+
+Нельзя переносить бинарники, собранные на macOS или другой архитектуре. Иначе
+Solaris может попытаться прочитать ELF-файл как shell-скрипт и вывести сообщения
+`ELF: not found`.
+
 ## Разбор решения
 
 1. Проверяется `argc >= 2`.

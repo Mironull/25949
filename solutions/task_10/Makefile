@@ -1,4 +1,4 @@
-CC = gcc
+CC = cc
 CFLAGS = -O2
 TARGET = run_command
 SRC = run_command.c
