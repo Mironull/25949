@@ -16,7 +16,7 @@ static const char help_text[] =
     "my_ls - list files and directories, like ls -ld\n"
     "\n"
     "Usage:\n"
-    "  ./my_ls                  list the current directory\n"
+    "  ./my_ls                  list the entries in the current directory\n"
     "  ./my_ls path ...         list each path; a directory is listed with\n"
     "                           its entries, one level deep\n"
     "  ./my_ls -d path ...      list directories themselves, without entries\n"
@@ -38,7 +38,7 @@ static const char help_text[] =
     "  name          file name only; the directory part of the path is removed\n"
     "\n"
     "Directory listing:\n"
-    "  * The directory itself is printed first, then its entries (depth 1).\n"
+    "  * For an explicit directory path, print the directory before its entries.\n"
     "  * Entries are sorted by name; names starting with a dot are hidden.\n"
     "  * Subdirectories inside the listing are not expanded.\n"
     "  * Symlinks are never followed: a symlink to a directory is listed as \"?\".\n"
@@ -57,7 +57,7 @@ static const char help_text[] =
     "\n"
     "Exit status:\n"
     "  0   all arguments were processed, or the help was printed\n"
-    "  1   unknown option\n"
+    "  1   unknown option or failure to list the current directory\n"
     "\n"
     "Notes:\n"
     "  * Metadata is read with lstat.\n"
@@ -233,6 +233,9 @@ int main(int argc, char **argv)
 {
     int i;
     int listed = 0;
+
+    if (argc == 1)
+        return list_directory(".") == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
