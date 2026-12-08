@@ -1,16 +1,68 @@
+#define __EXTENSIONS__
 #include <ctype.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
+
+#define BUFFER_SIZE 4096
+
+static const char help_text[] =
+    "pipe_upper - send text from the parent to a child through a pipe;\n"
+    "             the child converts it to upper case and prints it\n"
+    "\n"
+    "Usage:\n"
+    "  ./pipe_upper                  read lines from the keyboard\n"
+    "  ./pipe_upper text ...         send \"text ...\" as one line, then exit\n"
+    "  ./pipe_upper -h | --help      show this help and exit\n"
+    "\n"
+    "Description:\n"
+    "  The parent creates a pipe and forks a child. The parent reads a line,\n"
+    "  writes it into the pipe and waits for an acknowledgment. The child reads\n"
+    "  the line from the pipe, converts every byte to upper case with toupper()\n"
+    "  and prints it to the terminal. An empty line or Ctrl+D ends the input:\n"
+    "  the parent closes the pipe, waits for the child and exits.\n"
+    "\n"
+    "  A second pipe carries the acknowledgments. It guarantees that the line\n"
+    "  printed by the child appears before the next prompt of the parent.\n"
+    "\n"
+    "Example:\n"
+    "  $ ./pipe_upper\n"
+    "  [CHILD] Started. Waiting for data from the parent...\n"
+    "  [PARENT] Pipe established!\n"
+    "  [PARENT] Enter text (empty line or Ctrl+D to exit):\n"
+    "  > Hello World\n"
+    "  [CHILD] Received and converted: HELLO WORLD\n"
+    "  > abcDEF123!@#\n"
+    "  [CHILD] Received and converted: ABCDEF123!@#\n"
+    "  >\n"
+    "  [PARENT] Empty line - finishing input.\n"
+    "  [PARENT] Child finished. Parent exits too.\n"
+    "\n"
+    "Exit status:\n"
+    "  0   the child converted the text and exited normally, or the help was\n"
+    "      printed\n"
+    "  1   pipe, fork, read or write error, or the child exited abnormally\n"
+    "\n"
+    "Notes:\n"
+    "  * toupper() is applied to every byte cast to unsigned char, so only\n"
+    "    single-byte locales are converted correctly.\n"
+    "  * The unused ends of both pipes are closed in each process, so the child\n"
+    "    gets EOF as soon as the parent closes its write end.\n";
+
+static const char child_started[] =
+    "[CHILD] Started. Waiting for data from the parent...\n";
+static const char child_prefix[] = "[CHILD] Received and converted: ";
 
 static int write_all(int fd, const char *buffer, size_t length)
 {
     while (length != 0) {
         ssize_t written = write(fd, buffer, length);
+
         if (written == -1) {
             if (errno == EINTR)
                 continue;
@@ -22,91 +74,190 @@ static int write_all(int fd, const char *buffer, size_t length)
     return 0;
 }
 
-static int parent_input(int fd, int argc, char **argv)
+static ssize_t read_bytes(int fd, void *buffer, size_t size)
 {
-    char buffer[4096];
-    int i;
+    ssize_t count;
 
-    if (argc > 1) {
-        for (i = 1; i < argc; ++i) {
-            if (i != 1 && write_all(fd, " ", 1) == -1)
-                return -1;
-            if (write_all(fd, argv[i], strlen(argv[i])) == -1)
-                return -1;
-        }
-        return write_all(fd, "\n", 1);
-    }
+    do {
+        count = read(fd, buffer, size);
+    } while (count == -1 && errno == EINTR);
+    return count;
+}
+
+static int wait_ack(int fd)
+{
+    char byte;
+
+    return read_bytes(fd, &byte, 1) == 1 ? 0 : -1;
+}
+
+static int send_ack(int fd)
+{
+    return write_all(fd, "a", 1);
+}
+
+static int child_loop(int data_fd, int ack_fd)
+{
+    char buffer[BUFFER_SIZE];
+    size_t prefix_length = sizeof(child_prefix) - 1;
+    int in_line = 0;
+
+    if (write_all(STDOUT_FILENO, child_started, sizeof(child_started) - 1) == -1
+        || send_ack(ack_fd) == -1)
+        return -1;
     for (;;) {
-        ssize_t count = read(STDIN_FILENO, buffer, sizeof(buffer));
-        if (count == 0)
-            return 0;
-        if (count == -1) {
-            if (errno == EINTR)
-                continue;
+        ssize_t count = read_bytes(data_fd, buffer, sizeof(buffer));
+        size_t pos = 0;
+
+        if (count == -1)
             return -1;
+        while (pos < (size_t)count) {
+            size_t end = pos;
+            size_t i;
+
+            if (!in_line) {
+                if (write_all(STDOUT_FILENO, child_prefix, prefix_length) == -1)
+                    return -1;
+                in_line = 1;
+            }
+            while (end < (size_t)count && buffer[end] != '\n')
+                ++end;
+            for (i = pos; i < end; ++i)
+                buffer[i] = (char)toupper((unsigned char)buffer[i]);
+            if (write_all(STDOUT_FILENO, buffer + pos, end - pos) == -1)
+                return -1;
+            pos = end;
+            if (pos < (size_t)count) {
+                if (write_all(STDOUT_FILENO, "\n", 1) == -1
+                    || send_ack(ack_fd) == -1)
+                    return -1;
+                in_line = 0;
+                ++pos;
+            }
         }
-        if (write_all(fd, buffer, (size_t)count) == -1)
-            return -1;
+        if (count == 0) {
+            if (in_line && write_all(STDOUT_FILENO, "\n", 1) == -1)
+                return -1;
+            return 0;
+        }
     }
 }
 
-static int child_output(int fd)
+static int send_line(int data_fd, int ack_fd, const char *text, size_t length)
 {
-    char buffer[4096];
-    ssize_t count;
-    size_t i;
-
-    for (;;) {
-        count = read(fd, buffer, sizeof(buffer));
-        if (count == 0)
-            return 0;
-        if (count == -1) {
-            if (errno == EINTR)
-                continue;
-            return -1;
-        }
-        for (i = 0; i < (size_t)count; ++i)
-            buffer[i] = (char)toupper((unsigned char)buffer[i]);
-        if (write_all(STDOUT_FILENO, buffer, (size_t)count) == -1)
+    if (write_all(data_fd, text, length) == -1)
+        return -1;
+    if (length == 0 || text[length - 1] != '\n') {
+        if (write_all(data_fd, "\n", 1) == -1)
             return -1;
     }
+    return wait_ack(ack_fd);
+}
+
+static int send_arguments(int data_fd, int ack_fd, int argc, char **argv)
+{
+    int i;
+
+    for (i = 1; i < argc; ++i) {
+        if (i != 1 && write_all(data_fd, " ", 1) == -1)
+            return -1;
+        if (write_all(data_fd, argv[i], strlen(argv[i])) == -1)
+            return -1;
+    }
+    if (write_all(data_fd, "\n", 1) == -1)
+        return -1;
+    return wait_ack(ack_fd);
+}
+
+static int parent_loop(int data_fd, int ack_fd, int argc, char **argv)
+{
+    char line[BUFFER_SIZE];
+    int result = 0;
+
+    (void)setvbuf(stdout, NULL, _IONBF, 0);
+    (void)signal(SIGPIPE, SIG_IGN);
+    if (wait_ack(ack_fd) == -1) {
+        fprintf(stderr, "pipe_upper: the child is not ready\n");
+        return -1;
+    }
+    printf("[PARENT] Pipe established!\n");
+    if (argc > 1) {
+        result = send_arguments(data_fd, ack_fd, argc, argv);
+    } else {
+        printf("[PARENT] Enter text (empty line or Ctrl+D to exit):\n");
+        for (;;) {
+            size_t length;
+
+            printf("> ");
+            if (fgets(line, (int)sizeof(line), stdin) == NULL) {
+                printf("[PARENT] EOF - finishing input.\n");
+                break;
+            }
+            length = strlen(line);
+            if (length == 1 && line[0] == '\n') {
+                printf("[PARENT] Empty line - finishing input.\n");
+                break;
+            }
+            if (send_line(data_fd, ack_fd, line, length) == -1) {
+                result = -1;
+                break;
+            }
+        }
+    }
+    if (result == -1)
+        fprintf(stderr, "pipe_upper: pipe communication failed\n");
+    return result;
 }
 
 int main(int argc, char **argv)
 {
-    int pipe_fds[2];
+    int data_pipe[2];
+    int ack_pipe[2];
     pid_t pid;
     pid_t waited;
     int status;
+    int result;
+    int i;
 
-    if (pipe(pipe_fds) == -1) {
-        perror("pipe");
+    for (i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            fputs(help_text, stdout);
+            return EXIT_SUCCESS;
+        }
+    }
+    if (pipe(data_pipe) == -1 || pipe(ack_pipe) == -1) {
+        perror("pipe_upper: pipe");
         return EXIT_FAILURE;
     }
     pid = fork();
     if (pid == -1) {
-        perror("fork");
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
+        perror("pipe_upper: fork");
         return EXIT_FAILURE;
     }
     if (pid == 0) {
-        int result;
-        close(pipe_fds[1]);
-        result = child_output(pipe_fds[0]);
-        close(pipe_fds[0]);
+        close(data_pipe[1]);
+        close(ack_pipe[0]);
+        result = child_loop(data_pipe[0], ack_pipe[1]);
+        close(data_pipe[0]);
+        close(ack_pipe[1]);
         _exit(result == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
     }
-    close(pipe_fds[0]);
-    if (parent_input(pipe_fds[1], argc, argv) == -1)
-        perror("pipe write");
-    close(pipe_fds[1]);
+    close(data_pipe[0]);
+    close(ack_pipe[1]);
+    result = parent_loop(data_pipe[1], ack_pipe[0], argc, argv);
+    close(data_pipe[1]);
+    close(ack_pipe[0]);
     do {
         waited = waitpid(pid, &status, 0);
     } while (waited == -1 && errno == EINTR);
-    if (waited == -1)
+    if (waited == -1) {
+        perror("pipe_upper: waitpid");
         return EXIT_FAILURE;
+    }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         return EXIT_FAILURE;
+    if (result == -1)
+        return EXIT_FAILURE;
+    printf("[PARENT] Child finished. Parent exits too.\n");
     return EXIT_SUCCESS;
 }
