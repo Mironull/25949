@@ -16,3 +16,4 @@ run_command
 crash_program
 exit_code
 line_editor
+my_ls
