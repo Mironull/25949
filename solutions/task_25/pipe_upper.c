@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 #define BUFFER_SIZE 4096
@@ -51,12 +52,64 @@ static const char help_text[] =
     "Notes:\n"
     "  * Only printable ASCII bytes (0x20-0x7E) are printed from the input.\n"
     "    Newlines in stdin end a line. Newlines in arguments are discarded.\n"
+    "  * In a terminal, arrow keys are ignored and Backspace edits the line.\n"
     "  * The unused ends of both pipes are closed in each process, so the child\n"
     "    gets EOF as soon as the parent closes its write end.\n";
 
 static const char child_started[] =
     "[CHILD] Started. Waiting for data from the parent...\n";
 static const char child_prefix[] = "[CHILD] Received and converted: ";
+
+static struct termios saved_terminal;
+static struct termios input_terminal;
+static volatile sig_atomic_t terminal_changed;
+
+static void restore_terminal(void)
+{
+    if (terminal_changed)
+        (void)tcsetattr(STDIN_FILENO, TCSANOW, &saved_terminal);
+}
+
+static void on_terminal_signal(int signo)
+{
+    int saved_errno = errno;
+
+    restore_terminal();
+    if (signo == SIGTSTP) {
+        (void)kill(getpid(), SIGSTOP);
+        if (terminal_changed)
+            (void)tcsetattr(STDIN_FILENO, TCSANOW, &input_terminal);
+    } else {
+        (void)signal(signo, SIG_DFL);
+        (void)kill(getpid(), signo);
+    }
+    errno = saved_errno;
+}
+
+static int configure_terminal(void)
+{
+    struct sigaction action = {0};
+
+    if (tcgetattr(STDIN_FILENO, &saved_terminal) == -1)
+        return -1;
+    input_terminal = saved_terminal;
+    input_terminal.c_lflag &= ~(tcflag_t)(ECHO | ECHONL | ICANON | IEXTEN);
+    input_terminal.c_cc[VMIN] = 1;
+    input_terminal.c_cc[VTIME] = 0;
+
+    action.sa_handler = on_terminal_signal;
+    sigfillset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    if (sigaction(SIGINT, &action, NULL) == -1
+        || sigaction(SIGQUIT, &action, NULL) == -1
+        || sigaction(SIGTERM, &action, NULL) == -1
+        || sigaction(SIGHUP, &action, NULL) == -1
+        || sigaction(SIGTSTP, &action, NULL) == -1)
+        return -1;
+
+    terminal_changed = 1;
+    return tcsetattr(STDIN_FILENO, TCSANOW, &input_terminal);
+}
 
 static int write_all(int fd, const char *buffer, size_t length)
 {
@@ -179,6 +232,57 @@ static int send_arguments(int data_fd, int ack_fd, int argc, char **argv)
     return wait_ack(ack_fd);
 }
 
+static size_t read_terminal_input(char *line, size_t capacity, FILE *echo)
+{
+    enum { TEXT, ESCAPE, CONTROL_SEQUENCE } state = TEXT;
+    size_t length = 0;
+
+    while (length < capacity) {
+        int byte = getchar();
+
+        if (byte == EOF || (saved_terminal.c_cc[VEOF] != _POSIX_VDISABLE
+                           && byte == saved_terminal.c_cc[VEOF])) {
+            fputc('\n', echo);
+            break;
+        }
+        if (byte == '\n' || byte == '\r') {
+            line[length++] = '\n';
+            fputc('\n', echo);
+            break;
+        }
+        if (byte == 0x1b) {
+            state = ESCAPE;
+            continue;
+        }
+        if (state == ESCAPE) {
+            state = TEXT;
+            if (byte == '[' || byte == 'O') {
+                state = CONTROL_SEQUENCE;
+                continue;
+            }
+        } else if (state == CONTROL_SEQUENCE) {
+            if (byte >= 0x40 && byte <= 0x7e)
+                state = TEXT;
+            continue;
+        }
+        if (byte == saved_terminal.c_cc[VERASE] || byte == 0x7f || byte == '\b') {
+            if (length != 0) {
+                --length;
+                fputs("\b \b", echo);
+            }
+        } else if (byte == saved_terminal.c_cc[VKILL]) {
+            while (length != 0) {
+                --length;
+                fputs("\b \b", echo);
+            }
+        } else if (byte >= 0x20 && byte <= 0x7e) {
+            line[length++] = (char)byte;
+            fputc(byte, echo);
+        }
+    }
+    return length;
+}
+
 static size_t read_input(char *line, size_t capacity)
 {
     size_t length = 0;
@@ -210,12 +314,22 @@ static int parent_loop(int data_fd, int ack_fd, int argc, char **argv)
     if (argc > 1) {
         result = send_arguments(data_fd, ack_fd, argc, argv);
     } else {
+        int interactive = isatty(STDIN_FILENO);
+        FILE *echo = isatty(STDOUT_FILENO) ? stdout : stderr;
+
+        if (interactive && configure_terminal() == -1) {
+            perror("pipe_upper: terminal");
+            return -1;
+        }
         printf("[PARENT] Enter text (empty line or Ctrl+D to exit):\n");
         for (;;) {
             size_t length;
 
             printf("> ");
-            length = read_input(line, sizeof(line) - 1);
+            if (interactive)
+                length = read_terminal_input(line, sizeof(line) - 1, echo);
+            else
+                length = read_input(line, sizeof(line) - 1);
             if (ferror(stdin)) {
                 perror("pipe_upper: stdin");
                 return -1;
@@ -275,6 +389,8 @@ int main(int argc, char **argv)
     close(data_pipe[0]);
     close(ack_pipe[1]);
     result = parent_loop(data_pipe[1], ack_pipe[0], argc, argv);
+    restore_terminal();
+    terminal_changed = 0;
     close(data_pipe[1]);
     close(ack_pipe[0]);
     do {
