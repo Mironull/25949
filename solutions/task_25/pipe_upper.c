@@ -49,8 +49,8 @@ static const char help_text[] =
     "  1   pipe, fork, read or write error, or the child exited abnormally\n"
     "\n"
     "Notes:\n"
-    "  * toupper() is applied to every byte cast to unsigned char, so only\n"
-    "    single-byte locales are converted correctly.\n"
+    "  * Only printable ASCII bytes (0x20-0x7E) are printed from the input.\n"
+    "    Newlines in stdin end a line. Newlines in arguments are discarded.\n"
     "  * The unused ends of both pipes are closed in each process, so the child\n"
     "    gets EOF as soon as the parent closes its write end.\n";
 
@@ -113,18 +113,20 @@ static int child_loop(int data_fd, int ack_fd)
             return -1;
         while (pos < (size_t)count) {
             size_t end = pos;
-            size_t i;
+            size_t output_end = pos;
 
             if (!in_line) {
                 if (write_all(STDOUT_FILENO, child_prefix, prefix_length) == -1)
                     return -1;
                 in_line = 1;
             }
-            while (end < (size_t)count && buffer[end] != '\n')
-                ++end;
-            for (i = pos; i < end; ++i)
-                buffer[i] = (char)toupper((unsigned char)buffer[i]);
-            if (write_all(STDOUT_FILENO, buffer + pos, end - pos) == -1)
+            while (end < (size_t)count && buffer[end] != '\n') {
+                unsigned char byte = (unsigned char)buffer[end++];
+
+                if (byte >= 0x20 && byte <= 0x7e)
+                    buffer[output_end++] = (char)toupper(byte);
+            }
+            if (write_all(STDOUT_FILENO, buffer + pos, output_end - pos) == -1)
                 return -1;
             pos = end;
             if (pos < (size_t)count) {
@@ -159,14 +161,38 @@ static int send_arguments(int data_fd, int ack_fd, int argc, char **argv)
     int i;
 
     for (i = 1; i < argc; ++i) {
+        const char *text = argv[i];
+
         if (i != 1 && write_all(data_fd, " ", 1) == -1)
             return -1;
-        if (write_all(data_fd, argv[i], strlen(argv[i])) == -1)
-            return -1;
+        while (*text != '\0') {
+            size_t length = strcspn(text, "\n");
+
+            if (write_all(data_fd, text, length) == -1)
+                return -1;
+            text += length;
+            text += strspn(text, "\n");
+        }
     }
     if (write_all(data_fd, "\n", 1) == -1)
         return -1;
     return wait_ack(ack_fd);
+}
+
+static size_t read_input(char *line, size_t capacity)
+{
+    size_t length = 0;
+
+    while (length < capacity) {
+        int byte = getchar();
+
+        if (byte == EOF)
+            break;
+        line[length++] = (char)byte;
+        if (byte == '\n')
+            break;
+    }
+    return length;
 }
 
 static int parent_loop(int data_fd, int ack_fd, int argc, char **argv)
@@ -189,11 +215,15 @@ static int parent_loop(int data_fd, int ack_fd, int argc, char **argv)
             size_t length;
 
             printf("> ");
-            if (fgets(line, (int)sizeof(line), stdin) == NULL) {
+            length = read_input(line, sizeof(line) - 1);
+            if (ferror(stdin)) {
+                perror("pipe_upper: stdin");
+                return -1;
+            }
+            if (length == 0) {
                 printf("[PARENT] EOF - finishing input.\n");
                 break;
             }
-            length = strlen(line);
             if (length == 1 && line[0] == '\n') {
                 printf("[PARENT] Empty line - finishing input.\n");
                 break;
