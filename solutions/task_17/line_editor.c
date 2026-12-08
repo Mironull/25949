@@ -14,57 +14,57 @@
 #define CTRL_KEY(c) ((unsigned char)((c) & 0x1f))
 
 static const char help_text[] =
-    "line_editor — строчный редактор: редактирование строки без эха и\n"
-    "канонической обработки терминала\n"
+    "line_editor - line editor: edit a line with terminal echo and canonical\n"
+    "processing turned off\n"
     "\n"
-    "Использование:\n"
-    "  ./line_editor                запустить редактор\n"
-    "  ./line_editor -h | --help    показать эту справку и выйти\n"
+    "Usage:\n"
+    "  ./line_editor                start the editor\n"
+    "  ./line_editor -h | --help    show this help and exit\n"
     "\n"
-    "Описание:\n"
-    "  Программа отключает у терминала эхо и каноническую обработку (флаги\n"
-    "  ECHO, ICANON, IEXTEN), поэтому символ забоя больше не обрабатывается\n"
-    "  драйвером. Ввод с клавиатуры читается по одному символу и выводится на\n"
-    "  терминал по следующим правилам:\n"
-    "  1. Каждый введённый символ немедленно появляется на экране.\n"
-    "  2. Символ ERASE стирает последний символ текущей строки.\n"
-    "  3. Символ KILL стирает все символы текущей строки.\n"
-    "  4. Ctrl-W стирает последнее слово вместе со всеми пробелами вокруг него.\n"
-    "  5. Ctrl-D при пустой строке завершает программу.\n"
-    "  6. Все прочие непечатаемые символы подают звуковой сигнал: на терминал\n"
-    "     выводится символ Ctrl-G.\n"
-    "  7. Длина строки ограничена 40 символами. Слово, которое пересекает\n"
-    "     40-й столбец, целиком переносится в начало следующей строки. Слово\n"
-    "     длиннее 40 символов разрывается на границе 40-го столбца.\n"
+    "Description:\n"
+    "  The program turns off echo and canonical processing of the terminal\n"
+    "  (flags ECHO, ICANON, IEXTEN), so the erase character is no longer handled\n"
+    "  by the driver. Keyboard input is read one character at a time and is\n"
+    "  shown on the terminal by these rules:\n"
+    "  1. Every typed character appears on the screen immediately.\n"
+    "  2. ERASE deletes the last character of the current line.\n"
+    "  3. KILL deletes all characters of the current line.\n"
+    "  4. Ctrl-W deletes the last word together with the spaces around it.\n"
+    "  5. Ctrl-D on an empty line terminates the program.\n"
+    "  6. All other non-printable characters ring the bell: Ctrl-G is written\n"
+    "     to the terminal.\n"
+    "  7. The line length is limited to 40 characters. A word that crosses the\n"
+    "     40th column is moved to the start of the next line as a whole. A word\n"
+    "     longer than 40 characters is cut at the 40th column.\n"
     "\n"
-    "Клавиши:\n"
-    "  печатаемые символы    добавить символ в строку (всего до 4096 символов)\n"
-    "  ERASE (Backspace)     стереть последний символ; символ берётся из настроек\n"
-    "                        терминала, дополнительно распознаётся Delete (127)\n"
-    "  KILL (обычно Ctrl-U)  стереть все символы строки; берётся из настроек\n"
-    "  Ctrl-W                стереть последнее слово вместе с пробелами вокруг него\n"
-    "  Enter                 завершить строку и начать новую с приглашением \"> \"\n"
-    "  Ctrl-D                пустая строка: завершить программу; иначе игнорируется\n"
-    "  прочие непечатаемые   звуковой сигнал (Ctrl-G), включая Ctrl-C\n"
+    "Keys:\n"
+    "  printable characters  add a character to the line (up to 4096 characters)\n"
+    "  ERASE (Backspace)     delete the last character; taken from the terminal\n"
+    "                        settings, Delete (127) is also recognised\n"
+    "  KILL (usually Ctrl-U) delete the whole line; taken from the terminal settings\n"
+    "  Ctrl-W                delete the last word together with the spaces around it\n"
+    "  Enter                 finish the line and start a new one with the \"> \" prompt\n"
+    "  Ctrl-D                empty line: terminate the program; otherwise ignored\n"
+    "  other non-printable   ring the bell (Ctrl-G), including Ctrl-C\n"
     "\n"
-    "Пример:\n"
+    "Example:\n"
     "  $ ./line_editor\n"
     "  > Hello World\n"
-    "  > Hello          (Ctrl-W: стёрты \"World\" и пробел перед ним)\n"
-    "  >                (Ctrl-U: строка очищена)\n"
-    "  Exiting...       (Ctrl-D на пустой строке)\n"
+    "  > Hello          (Ctrl-W: \"World\" and the space before it are gone)\n"
+    "  >                (Ctrl-U: the line is cleared)\n"
+    "  Exiting...       (Ctrl-D on an empty line)\n"
     "\n"
-    "Коды возврата:\n"
-    "  0   нормальное завершение или вывод справки\n"
-    "  1   ошибка: неизвестный аргумент, stdin/stdout не терминал,\n"
-    "      сбой tcgetattr, tcsetattr или read\n"
+    "Exit status:\n"
+    "  0   normal termination or the help was printed\n"
+    "  1   error: unknown argument, stdin/stdout is not a terminal, or a failure\n"
+    "      of tcgetattr, tcsetattr or read\n"
     "\n"
-    "Замечания:\n"
-    "  * Приглашение \"> \" не входит в лимит из 40 символов; ширина терминала\n"
-    "    должна быть не меньше 42 столбцов.\n"
-    "  * Исходные настройки терминала восстанавливаются при любом выходе.\n"
-    "  * Обрабатываются только печатаемые символы ASCII (коды 32-126); любой\n"
-    "    другой байт даёт звуковой сигнал.\n";
+    "Notes:\n"
+    "  * The \"> \" prompt is not counted in the 40 character limit; the terminal\n"
+    "    must be at least 42 columns wide.\n"
+    "  * The original terminal settings are restored on any exit.\n"
+    "  * Only printable ASCII characters (codes 32-126) are accepted; any other\n"
+    "    byte rings the bell.\n";
 
 static struct termios saved_termios;
 static int terminal_changed;
@@ -200,13 +200,13 @@ int main(int argc, char **argv)
             fputs(help_text, stdout);
             return EXIT_SUCCESS;
         }
-        fprintf(stderr, "line_editor: неизвестный аргумент '%s'\n", argv[i]);
-        fprintf(stderr, "Использование: line_editor [-h | --help]\n");
+        fprintf(stderr, "line_editor: unknown argument '%s'\n", argv[i]);
+        fprintf(stderr, "Usage: line_editor [-h | --help]\n");
         return EXIT_FAILURE;
     }
 
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
-        fprintf(stderr, "line_editor: stdin и stdout должны быть терминалом\n");
+        fprintf(stderr, "line_editor: stdin and stdout must be a terminal\n");
         return EXIT_FAILURE;
     }
     if (tcgetattr(STDIN_FILENO, &saved_termios) == -1) {
