@@ -7,39 +7,38 @@
 #include <unistd.h>
 
 static const char help_text[] =
-    "beeper - beep on every SIGINT and report the count on SIGQUIT\n"
+    "beeper - beep on every SIGINT and report the count on exit\n"
     "\n"
     "Usage:\n"
     "  ./beeper                run the beeper\n"
     "  ./beeper -h | --help    show this help and exit\n"
     "\n"
     "Description:\n"
-    "  The program waits for signals in an endless loop of pause() calls.\n"
     "  * SIGINT (Ctrl+C, or kill -INT): the bell character Ctrl-G is written to\n"
     "    the terminal and the counter grows by one. The program keeps running.\n"
-    "  * SIGQUIT (Ctrl+\\, or kill -QUIT): the program prints how many times the\n"
-    "    bell sounded and terminates with exit status 0.\n"
+    "  * Ctrl+D on an empty terminal input line, or SIGQUIT (Ctrl+\\ or\n"
+    "    kill -QUIT): the program prints the beep count and exits.\n"
     "\n"
     "Example:\n"
     "  $ ./beeper\n"
     "  Beeper started!\n"
     "  Press Ctrl+C to beep\n"
-    "  Press Ctrl+\\ to quit with a beep count\n"
-    "  Waiting for signals...\n"
+    "  Press Ctrl+D on an empty line to quit with a beep count\n"
+    "  Waiting for input or signals...\n"
     "  ^C^C^C\n"
+    "  [Ctrl+D]\n"
     "  Total beeps: 3\n"
-    "  Terminated by SIGQUIT\n"
+    "  Terminated by EOF\n"
     "\n"
     "Exit status:\n"
-    "  0   terminated by SIGQUIT, or the help was printed\n"
-    "  1   unknown argument, or sigaction failed\n"
+    "  0   terminated by terminal EOF or SIGQUIT, or the help was printed\n"
+    "  1   unknown argument or system call failed\n"
     "\n"
     "Notes:\n"
     "  * The handlers use only write() and _exit(), which are async-signal-safe.\n"
     "  * \"^C\" and \"^\\\" on the screen are echoed by the terminal driver (ECHOCTL);\n"
     "    the program itself prints nothing on SIGINT.\n"
-    "  * Ctrl+C does not terminate the program. Use Ctrl+\\ or\n"
-    "    \"kill -QUIT <pid>\" from another terminal.\n";
+    "  * With redirected stdin, use SIGQUIT to exit.\n";
 
 static volatile sig_atomic_t beep_count;
 
@@ -86,17 +85,22 @@ static void on_sigint(int signo)
     ++beep_count;
 }
 
-static void on_sigquit(int signo)
+static void finish(const char *reason)
 {
     char message[64];
     size_t pos = 0;
 
-    (void)signo;
     pos = append_text(message, pos, "\nTotal beeps: ");
     pos = append_number(message, pos, (int)beep_count);
-    pos = append_text(message, pos, "\nTerminated by SIGQUIT\n");
+    pos = append_text(message, pos, reason);
     write_all(STDOUT_FILENO, message, pos);
     _exit(EXIT_SUCCESS);
+}
+
+static void on_sigquit(int signo)
+{
+    (void)signo;
+    finish("\nTerminated by SIGQUIT\n");
 }
 
 static int install_handler(int number, void (*handler)(int), int flags,
@@ -114,6 +118,9 @@ static int install_handler(int number, void (*handler)(int), int flags,
 
 int main(int argc, char **argv)
 {
+    char input[256];
+    ssize_t bytes_read;
+    sigset_t blocked;
     int i;
 
     for (i = 1; i < argc; ++i) {
@@ -132,9 +139,29 @@ int main(int argc, char **argv)
     }
     printf("Beeper started!\n");
     printf("Press Ctrl+C to beep\n");
-    printf("Press Ctrl+\\ to quit with a beep count\n");
-    printf("Waiting for signals...\n");
+    printf("Press Ctrl+D on an empty line to quit with a beep count\n");
+    printf("Waiting for input or signals...\n");
     fflush(stdout);
-    for (;;)
-        (void)pause();
+
+    if (!isatty(STDIN_FILENO)) {
+        for (;;)
+            (void)pause();
+    }
+
+    do {
+        bytes_read = read(STDIN_FILENO, input, sizeof(input));
+    } while (bytes_read > 0 || (bytes_read == -1 && errno == EINTR));
+    if (bytes_read == -1) {
+        perror("beeper: read");
+        return EXIT_FAILURE;
+    }
+
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGINT);
+    sigaddset(&blocked, SIGQUIT);
+    if (sigprocmask(SIG_BLOCK, &blocked, NULL) == -1) {
+        perror("beeper: sigprocmask");
+        return EXIT_FAILURE;
+    }
+    finish("\nTerminated by EOF\n");
 }
