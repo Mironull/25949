@@ -87,9 +87,13 @@ static void remember(const char *line)
 int promptline(char *prompt, char *line, int sizline)
 {
     struct termios saved, mode;
-    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
+    if (!isatty(STDIN_FILENO))
         return plain_promptline(prompt, line, sizline);
-    if (sizline < 2 || tcgetattr(STDIN_FILENO, &saved) < 0) return -1;
+    if (sizline < 2) return -1;
+    if (tcgetattr(STDIN_FILENO, &saved) < 0) {
+        perror("tcgetattr");
+        return -1;
+    }
     char *draft = malloc((size_t)sizline);
     if (!draft) return -1;
     mode = saved;
@@ -97,6 +101,7 @@ int promptline(char *prompt, char *line, int sizline)
     mode.c_cc[VMIN] = 1;
     mode.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSANOW, &mode) < 0) {
+        perror("tcsetattr");
         free(draft);
         return -1;
     }
