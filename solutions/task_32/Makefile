@@ -12,3 +12,13 @@ client: client.c
 
 clean:
 	rm -f server client
+
+.PHONY: demo
+demo: all
+	./server & server_pid=$$!; \
+	sleep 1; \
+	./client -p Alice & client1=$$!; \
+	./client -p Bob & client2=$$!; \
+	wait $$client1 $$client2; \
+	kill -TERM $$server_pid 2>/dev/null || true; \
+	wait $$server_pid 2>/dev/null || true

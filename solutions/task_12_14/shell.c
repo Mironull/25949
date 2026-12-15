@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <errno.h>
 #include "shell.h"
 
 char *infile, *outfile, *appfile;
@@ -29,7 +30,14 @@ int main(int argc, char **argv) {
                 fflush(stdout);
             } else {
                 int status;
-                if (waitpid(pid, &status, 0) < 0) { perror("waitpid"); continue; }
+                pid_t waited;
+                do {
+                    waited = waitpid(pid, &status, 0);
+                } while (waited < 0 && errno == EINTR);
+                if (waited < 0) {
+                    perror("waitpid");
+                    continue;
+                }
                 if (WIFEXITED(status) && WEXITSTATUS(status) != 0)
                     fprintf(stderr, "Command exited with status %d\n", WEXITSTATUS(status));
                 else if (WIFSIGNALED(status))
