@@ -1,6 +1,6 @@
 CC = gcc
-CFLAGS = -O2 -std=gnu99 -Wall
-LDFLAGS = 
+CFLAGS = -O2 -std=c11 -D_POSIX_C_SOURCE=200112L -Wall
+LDFLAGS = -lrt -lsocket -lnsl
 
 all: server client
 

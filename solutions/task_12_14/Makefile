@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -O2 -DDEBUG
+CFLAGS = -O2 -std=c11 -D_POSIX_C_SOURCE=200112L -DDEBUG
 LDFLAGS =
 TARGET = myshell
 SRCS = shell.c promptline.c parseline.c
